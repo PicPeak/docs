@@ -46,7 +46,7 @@ caller owns the event.
 
 ### Upload a photo
 
-One image per request, in a multipart field named `photo` (singular).
+One file per request, an image or a video, in a multipart field named `photo` (singular).
 
 ```bash
 curl -X POST "$BASE_URL/api/v1/events/$EVENT_ID/photos" \
@@ -71,15 +71,38 @@ curl -X POST "$BASE_URL/api/v1/events/$EVENT_ID/photos" \
 
 **Constraints:**
 
-- Images only — the endpoint rejects any non-`image/*` MIME type. Video goes
-  through the admin chunked upload.
+- **Images:** any `image/*` type, without the **Allowed File Types** list the
+  admin UI applies. Any other type that is not a video answers
+  `400 Only image uploads are accepted on this endpoint`.
+- **Camera RAW:** RAW files are images, so they need no entry in **Allowed File
+  Types** here. Clients often send them as `application/octet-stream` or
+  `image/tiff`, so the type is read from the file extension instead. On the beta
+  channel from v3.189.0-beta.0 this covers DNG, ARW, SR2, SRF, CR2, NEF, NRW,
+  ORF, PEF and SRW (CR3, RAF and RW2 are not mapped). On stable 3.137.x it
+  covers DNG only. The same goes for `.heic` / `.heif`, whose bytes must then
+  decode as an image.
+- **Videos** (beta channel from v3.176.0-beta.0, stable from v3.135.0): MP4
+  (`.mp4`, `.m4v`), WebM, MOV and AVI, but only extensions listed in **Allowed
+  File Types**, and the default list (`jpg,jpeg,png,webp`) has none of them.
+  Any other video answers `400` with `code: "UPLOAD_TYPE_REJECTED"`. The video
+  is stored right away and its poster frame is made in the background, so
+  `thumbnail_path` is `null` in the response.
 - The file's bytes must match its declared type: a file whose signature does
   not match (for example HTML sent as `image/jpeg`) answers
   `400 File content does not match declared type`. An image type the
   signature table does not know (TIFF, AVIF, …) must instead be an image Sharp
   can read. The admin multipart and chunked uploads apply the same check.
 - Max file size is the **Max File Size (MB)** setting in
-  [General settings](/guides/admin-settings/general) (default 50 MB).
+  [General settings](/guides/admin-settings/general) (default 50 MB) for an
+  image and **Max Video Size (MB)** (default 500 MB) for a video. There is no
+  chunked upload on the v1 API, so each file has to fit through your reverse
+  proxy in one request.
+- On the beta channel from v3.193.0-beta.0, an image over one of the server's
+  image limits (`IMAGE_MAX_PIXELS`, `IMAGE_MAX_DIMENSION`, `IMAGE_MAX_FRAMES`,
+  `IMAGE_MAX_DECODED_MIB`, …) answers `422` with `code: "IMAGE_RESOURCE_LIMIT"`,
+  `imageLimit` and `imageMax`. Nothing is stored.
+- A replacement must be the same kind of file: a video replaces only a video
+  and an image only an image (`400` otherwise).
 - `category_id` is optional and must belong to this event or be global;
   anything else returns `400`. On the beta channel from v3.164.0-beta.0, where
   galleries have [nested folders](/features/photo-categories), passing a
@@ -99,7 +122,8 @@ curl -X POST "$BASE_URL/api/v1/events/$EVENT_ID/photos" \
   "path": "wedding-smith/1755892345_a1b2c3d4.jpg",
   "thumbnail_path": "thumb_1755892345_a1b2c3d4.jpg",
   "size_bytes": 4523894,
-  "category_id": 12
+  "category_id": 12,
+  "media_type": "image"
 }
 ```
 
@@ -685,8 +709,9 @@ custom integration that built those URLs must switch to the gallery API.
 
 ## Video specifics
 
-Video goes through the **admin** upload and chunked-upload endpoints. The public
-`/api/v1` upload accepts images only and rejects any other MIME type.
+Video goes through the **admin** upload and chunked-upload endpoints and, on the
+beta channel from v3.176.0-beta.0 and stable from v3.135.0, the public
+[v1 upload](#upload-a-photo) as well (single request only, no chunked flow).
 
 - Formats: MP4 (`.mp4`, `.m4v`), WebM, MOV, AVI — but only the extensions listed in **Allowed File Types** are accepted, and the default list contains none of them.
 - Per-file cap: **Max Video Size (MB)** in [General settings](/guides/admin-settings/general), separate from the photo cap (cap at the proxy level too — see [Video Support](/features/video-support)).
