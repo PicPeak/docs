@@ -5,7 +5,7 @@ Events are reachable through two APIs:
 | | Public API (`/api/v1`) | Admin API (`/api/admin`) |
 |---|---|---|
 | **Auth** | API token (`Authorization: Bearer pp_live_…`) created in **Admin → Settings → API Tokens** | Admin session JWT |
-| **Event endpoints** | Create, list, get, share link, list event types | Update, publish, archive, restore, delete, send the gallery email, and everything else |
+| **Event endpoints** | Create, list, get, share link, list upload categories, list event types | Update, publish, archive, restore, delete, send the gallery email, and everything else |
 
 The public v1 API is intentionally narrow: it creates galleries, uploads photos and returns share links. Updating, publishing, archiving and deleting an event are admin API routes, which accept only an admin JWT — an API token sent to an `/api/admin/…` route is rejected.
 
@@ -174,6 +174,43 @@ curl "$API_URL/v1/events/$EVENT_ID/share-link" \
 ```json
 { "slug": "wedding-emily-jordan-celebration-2026-06-07", "share_token": "abc123", "share_url": "https://picpeak.example.com/gallery/…" }
 ```
+
+### List upload categories
+
+Beta channel from v3.212.0-beta.0, stable from v3.137.0.
+
+```bash
+curl "$API_URL/v1/events/$EVENT_ID/categories" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "categories": [
+    { "id": 3, "name": "Ceremony", "slug": "ceremony", "is_folder": false, "parent_id": null, "scope": "global", "name_translations": { "de": "Trauung" } },
+    { "id": 41, "name": "Photo booth", "slug": "photo-booth", "is_folder": false, "parent_id": null, "scope": "event", "name_translations": {} },
+    { "id": 42, "name": "Videos", "slug": "videos", "is_folder": true, "parent_id": null, "scope": "event", "name_translations": {} }
+  ]
+}
+```
+
+Needs the `read` scope and the `events.view` permission. Lists the event's own categories (`scope: "event"`) and the global ones (`scope: "global"`) in the gallery's order. These are exactly the ids `category_id` on [Upload a photo](/api/photos#upload-a-photo) accepts for this event; any other id is refused there with `400`.
+
+| Field | Notes |
+|---|---|
+| `id` | The value to send as `category_id`. |
+| `name` | The name in the gallery's default language. |
+| `slug` | URL-safe form of the name. |
+| `is_folder` | `true` for a folder: its id puts the upload into that folder instead of setting a filter category. |
+| `parent_id` | The folder this one is nested in, `null` at the top level. |
+| `scope` | `event` (this gallery's own) or `global` (shared by all galleries). |
+| `name_translations` | The gallery's translated names by language code, `{}` when there are none. |
+
+On stable 3.137.x, which has no nested folders and no translated gallery texts, `parent_id` is always `null` and `name_translations` always `{}`; the response has the same shape.
+
+`401` without a valid token, `403` when the token lacks the scope or permission or the event is not the token owner's, `404` for an unknown event id.
+
+**Example:** a photo booth that pushes its output into a gallery reads this list once when it is set up, lets the operator map each kind of capture (photos, videos, boomerangs) to a category or folder, and then sends the matching `category_id` with every upload.
 
 ### List event types
 
