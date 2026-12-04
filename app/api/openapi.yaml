@@ -3,8 +3,9 @@ info:
   title: PicPeak API
   version: v1
   description: >-
-    Public REST API for PicPeak — create gallery events, upload photos, fetch share links.
-    Authenticate with a Bearer token issued via the admin **Settings → API Tokens** tab.
+    Public REST API for PicPeak — create gallery events, upload photos, fetch share links, and hand
+    files over to a client through PicTransfer. Authenticate with a Bearer token issued via the
+    admin **Settings → API Tokens** tab.
 servers:
   - url: /api/v1
     description: Same-origin (production)
@@ -16,7 +17,10 @@ components:
       bearerFormat: pp_live_*
       description: >-
         Long-lived API token. Issue via Settings → API Tokens. Token format: `pp_live_<random>`.
-        Scopes: `read`, `write`, `admin`.
+        Scopes: `read`, `write`, `admin` (`admin` implies `write`, `write` implies `read`).
+        `gallery_passwords:read` (reveal a recoverable gallery password) and
+        `gallery_passwords:reset` (reset a gallery password) are separate: no other scope implies
+        them, not even `admin`, and neither implies the other.
   schemas:
     EventSummary:
       type: object
@@ -46,9 +50,526 @@ components:
         created_at:
           type: string
           format: date-time
+    Transfer:
+      type: object
+      description: 'A PicTransfer send: the operator''s files behind one token-protected download link.'
+      properties:
+        id:
+          type: integer
+        kind:
+          type: string
+          enum:
+            - send
+            - request
+          description: >-
+            Only sends are created through the API. A file request made in the admin UI is readable
+            but not writable here.
+        title:
+          type: string
+        message:
+          type: string
+          nullable: true
+        status:
+          type: string
+          description: active, expired or deleted
+        expires_at:
+          type: string
+          format: date-time
+        max_downloads:
+          type: integer
+          nullable: true
+        download_count:
+          type: integer
+        downloads_remaining:
+          type: integer
+          nullable: true
+        grace_days:
+          type: integer
+        is_active:
+          type: boolean
+        delivery_method:
+          type: string
+          enum:
+            - link
+            - email
+        download_url:
+          type: string
+          nullable: true
+          description: Path of the download page, relative to the frontend.
+        share_url:
+          type: string
+          format: uri
+          nullable: true
+          description: >-
+            Absolute download link to hand to the client. Not on upload responses; read it with GET
+            /transfers/{id}.
+        file_count:
+          type: integer
+        extra_files:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              filename:
+                type: string
+              size_bytes:
+                type: integer
+                nullable: true
+              mime_type:
+                type: string
+                nullable: true
+        recipients:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              email:
+                type: string
+              last_sent_at:
+                type: string
+                format: date-time
+                nullable: true
+              held:
+                type: boolean
+                description: true while the ready mail has not gone out to this address.
+        created_at:
+          type: string
+          format: date-time
 security:
   - bearerAuth: []
 paths:
+  /transfers:
+    get:
+      tags:
+        - Transfers
+      summary: List transfers
+      description: >-
+        Transfers the token owner can see in the admin UI: every transfer for a super_admin,
+        otherwise the ones the owner created. Summary rows carry no link or token; read one with GET
+        /transfers/{id}. Requires the PicTransfer feature and events.view.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: q
+          schema:
+            type: string
+            maxLength: 255
+          description: Title search
+      responses:
+        '200':
+          description: Transfers, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Transfer'
+        '401':
+          description: Missing/invalid token
+        '403':
+          description: PicTransfer is off, the token lacks read scope, or its owner lacks events.view
+    post:
+      tags:
+        - Transfers
+      summary: Create a transfer (send)
+      description: >-
+        Creates an empty send to fill with POST /transfers/{id}/files (or the chunked upload) and
+        then hand over with POST /transfers/{id}/deliver. Recipients given here are recorded but not
+        mailed until deliver is called. If deliver is never called, the hold lapses after 24 hours
+        and the mail goes out on the next file added, as in the admin UI. Requires the PicTransfer
+        feature and events.edit.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  maxLength: 255
+                message:
+                  type: string
+                  maxLength: 5000
+                  nullable: true
+                  description: Shown on the download page and in the ready mail.
+                expires_in_days:
+                  type: integer
+                  minimum: 1
+                  maximum: 3650
+                  description: Defaults to the transfer_default_expiry_days setting (14).
+                max_downloads:
+                  type: integer
+                  minimum: 0
+                  maximum: 1000000
+                  description: >-
+                    0 or omitted = the transfer_default_max_downloads setting (unlimited by
+                    default).
+                grace_days:
+                  type: integer
+                  minimum: 0
+                  maximum: 365
+                  description: >-
+                    Days the files are kept after expiry. Defaults to the
+                    transfer_default_grace_days setting (7).
+                recipient_emails:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    format: email
+                photo_ids:
+                  type: array
+                  maxItems: 5000
+                  items:
+                    type: integer
+                  description: >-
+                    Gallery photos to include as originals. Photos of events the token owner cannot
+                    reach are skipped.
+      responses:
+        '201':
+          description: Transfer created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer:
+                    $ref: '#/components/schemas/Transfer'
+        '400':
+          description: Validation error
+        '401':
+          description: Missing/invalid token
+        '403':
+          description: PicTransfer is off, the token lacks write scope, or its owner lacks events.edit
+  /transfers/{id}:
+    get:
+      tags:
+        - Transfers
+      summary: Read a transfer's status, files and share link
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The transfer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer:
+                    $ref: '#/components/schemas/Transfer'
+        '401':
+          description: Missing/invalid token
+        '403':
+          description: PicTransfer is off, the token lacks read scope, or its owner lacks events.view
+        '404':
+          description: No such transfer, or one the token owner did not create
+  /transfers/{id}/files:
+    post:
+      tags:
+        - Transfers
+      summary: Upload files into a transfer
+      description: >-
+        multipart/form-data with one or more `files` parts (up to 50 per request). Any file type the
+        PicTransfer upload policy allows, including RAW, audio and ZIP. A part whose type is not
+        allowed is skipped and named in rejected_files. For a file larger than a proxy's request
+        limit use the chunked upload instead. Does not send the ready mail while the transfer is
+        held for delivery.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '200':
+          description: Files stored. transfer is the updated transfer (null if it could not be re-read).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer:
+                    $ref: '#/components/schemas/Transfer'
+                  rejected_files:
+                    type: array
+                    items:
+                      type: string
+                  failed_files:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: >-
+            No files, no allowed file type (TYPE_REJECTED), a file over the size cap
+            (UPLOAD_REJECTED), or the transfer is a file request (NOT_A_SEND)
+        '401':
+          description: Missing/invalid token
+        '403':
+          description: PicTransfer is off, the token lacks write scope, or its owner lacks events.edit
+        '404':
+          description: No such transfer, or one the token owner did not create
+        '413':
+          description: The request is larger than the server admits in one upload
+        '429':
+          description: Too many uploads in progress for this account
+        '503':
+          description: Uploads are paused on this server
+  /transfers/{id}/chunked-upload/init:
+    post:
+      tags:
+        - Transfers
+      summary: Start a chunked upload of one large file
+      description: >-
+        Answers uploadId, chunkSize and expectedChunks. Send each chunk with POST .../chunk/{index},
+        then POST .../complete. The same type and size rules as POST /transfers/{id}/files.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - filename
+                - fileSize
+              properties:
+                filename:
+                  type: string
+                fileSize:
+                  type: integer
+                mimeType:
+                  type: string
+                totalChunks:
+                  type: integer
+      responses:
+        '200':
+          description: uploadId, chunkSize, expectedChunks
+        '400':
+          description: >-
+            Missing fields, a type that is not allowed (TYPE_REJECTED) or a file request
+            (NOT_A_SEND)
+        '404':
+          description: No such transfer, or one the token owner did not create
+        '413':
+          description: The file is larger than the transfer size cap
+        '503':
+          description: Uploads are paused on this server
+  /transfers/{id}/chunked-upload/{uploadId}/chunk/{chunkIndex}:
+    post:
+      tags:
+        - Transfers
+      summary: Send one chunk
+      description: The raw chunk bytes as application/octet-stream. Chunk indexes start at 0.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: uploadId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: chunkIndex
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk stored
+        '404':
+          description: Unknown upload, or one started on another transfer or by another account
+        '415':
+          description: Not sent as application/octet-stream
+  /transfers/{id}/chunked-upload/{uploadId}/complete:
+    post:
+      tags:
+        - Transfers
+      summary: Finish a chunked upload
+      description: >-
+        Merges the chunks and stores the file, checked again against the type and size rules in
+        force now.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: uploadId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: File stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer:
+                    $ref: '#/components/schemas/Transfer'
+        '400':
+          description: Missing chunks, or a type that is no longer allowed
+        '404':
+          description: Unknown upload, or no such transfer
+        '413':
+          description: The merged file is over the size cap
+  /transfers/{id}/chunked-upload/{uploadId}:
+    delete:
+      tags:
+        - Transfers
+      summary: Abort an unfinished chunked upload
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: uploadId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Aborted
+        '404':
+          description: Unknown or expired upload
+  /transfers/{id}/deliver:
+    post:
+      tags:
+        - Transfers
+      summary: Send the ready mail once the uploads are done
+      description: >-
+        Ends the delivery hold and mails the download link to the recipients that have not been
+        mailed yet: the ones given on create plus any in recipient_emails. Safe to retry and to
+        overlap: each address is mailed once, an address that was already mailed is skipped (listed
+        in already_sent) unless resend is true, and an address whose mail failed is listed in failed
+        and retried by the next deliver. Without any recipient nothing is mailed and the answer
+        carries the share_url to hand over yourself. While no file is downloadable yet the mail
+        stays held (held = true) and goes out when the first file lands.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                recipient_emails:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    format: email
+                  description: Added to the recipients already on the transfer.
+                resend:
+                  type: boolean
+                  default: false
+                  description: Mail addresses that were already mailed again.
+      responses:
+        '200':
+          description: Delivered (or nothing left to send)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent:
+                    type: integer
+                  held:
+                    type: boolean
+                  already_sent:
+                    type: array
+                    items:
+                      type: string
+                    description: Addresses skipped because they were mailed before (never with resend).
+                  failed:
+                    type: array
+                    items:
+                      type: string
+                    description: >-
+                      Addresses whose mail could not be sent. They stay unsent, so the next deliver
+                      retries them.
+                  share_url:
+                    type: string
+                    format: uri
+                  transfer:
+                    $ref: '#/components/schemas/Transfer'
+        '400':
+          description: Validation error, or the transfer is a file request (NOT_A_SEND)
+        '401':
+          description: Missing/invalid token
+        '403':
+          description: PicTransfer is off, the token lacks write scope, or its owner lacks events.edit
+        '404':
+          description: No such transfer, or one the token owner did not create
+        '409':
+          description: >-
+            TRANSFER_NOT_ACTIVE: the link is disabled, expired or out of downloads (reason:
+            TRANSFER_DISABLED, TRANSFER_EXPIRED or DOWNLOAD_LIMIT_REACHED). Nothing is mailed.
   /events:
     post:
       tags:
@@ -218,6 +739,13 @@ paths:
                     With source_mode reference: start the folder's first import in the background
                     right after the gallery is created. Requires photos.upload (403 otherwise).
                     Progress: GET /api/admin/external-media/events/{id}/status.
+                is_draft:
+                  type: boolean
+                  default: false
+                  description: >-
+                    true = create the gallery as a draft, like an admin-created one: guests cannot
+                    open it, and no gallery email, WhatsApp message or event.published webhook goes
+                    out until an admin publishes it. Omitted or false = published right away.
       responses:
         '201':
           description: Event created
@@ -235,6 +763,8 @@ paths:
                     format: uri
                   share_token:
                     type: string
+                  is_draft:
+                    type: boolean
         '400':
           description: >-
             Validation error, or an external_path that is missing, the media root itself, or not a
@@ -327,16 +857,89 @@ paths:
           required: true
           schema:
             type: integer
+      description: |
+        The events row without its password hashes, plus `translations`:
+        the gallery's hand-written texts in other languages (issue 2550),
+        one entry per entity, field and language. entity_type is `event`
+        (fields event_name, welcome_message), `category` (name) or
+        `chapter` (heading, subheading, location); for the latter two
+        entity_id is the category id. Read-only here.
       responses:
         '200':
           description: Event details
         '404':
           description: Not found
+  /events/{id}/categories:
+    get:
+      tags:
+        - Events
+      summary: List the categories a photo upload to this event can use
+      description: |
+        The event's own categories and the global categories, in the
+        gallery's order. These are exactly the ids `category_id` on
+        POST /events/{id}/photos accepts for this event; any other id is
+        refused there with 400. A folder's id (`is_folder` true) files the
+        upload in that folder; `parent_id` is the folder it is nested in.
+        `name` is the default-language name; `name_translations` holds the
+        gallery's own translated names by language code (empty when none).
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Categories usable for uploads to this event
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        name:
+                          type: string
+                        slug:
+                          type: string
+                        is_folder:
+                          type: boolean
+                        parent_id:
+                          type: integer
+                          nullable: true
+                        scope:
+                          type: string
+                          enum:
+                            - event
+                            - global
+                        name_translations:
+                          type: object
+                          additionalProperties:
+                            type: string
+        '403':
+          description: Token lacks scope or permission, or the event is not the token owner's
+        '404':
+          description: Event not found
   /events/{id}/photos:
     post:
       tags:
         - Photos
-      summary: Upload a single photo to an event
+      summary: Upload a single photo or video to an event
+      description: |
+        Any image/* type is accepted, up to the per-file photo cap
+        (general_max_file_size_mb). A video (mp4/m4v, webm, mov, avi) is
+        accepted only when its extension is enabled in the allowed file types
+        setting (general_allowed_file_types), up to the video cap
+        (general_max_video_size_mb). A video is stored right away and its
+        poster frame and web copy are made in the background, so its
+        thumbnail_path is null in the response.
       security:
         - bearerAuth: []
       parameters:
@@ -357,12 +960,20 @@ paths:
                 photo:
                   type: string
                   format: binary
+                  description: The image or video file.
+                replaces_photo_id:
+                  type: integer
+                  description: |
+                    Optional. Replaces the file of this photo of the event,
+                    keeping its id. A video replaces only a video and an
+                    image only an image.
                 category_id:
                   type: integer
                   description: |
                     Optional. If provided, the photo is filed under the
                     given photo_categories.id (must belong to the event
-                    or be a global category). If omitted, the photo
+                    or be a global category; GET /events/{id}/categories
+                    lists exactly these). If omitted, the photo
                     lands uncategorized. Since nested folders (migration 265) a folder's id here
                     places the photo in that folder (its `folder_id`)
                     rather than setting `category_id`, which holds filter
@@ -389,11 +1000,44 @@ paths:
                   category_id:
                     type: integer
                     nullable: true
+                  media_type:
+                    type: string
+                    enum:
+                      - image
+                      - video
         '400':
-          description: No file or invalid type
+          description: >-
+            No file, an invalid or disabled type, a file over its cap, or a replacement by another
+            media type
         '404':
-          description: Event not found
-          or replaces_photo_id not in this event: null
+          description: Event not found, or replaces_photo_id not in this event
+        '422':
+          description: |
+            An image over one of the server's image limits (IMAGE_MAX_PIXELS,
+            IMAGE_MAX_DIMENSION, IMAGE_MAX_FRAMES, IMAGE_MAX_DECODED_MIB, ...).
+            Nothing is stored; the message names the limit.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                    example: IMAGE_RESOURCE_LIMIT
+                  imageLimit:
+                    type: string
+                    enum:
+                      - pixels
+                      - dimension
+                      - frames
+                      - decoded
+                      - input
+                      - memory
+                  imageMax:
+                    type: number
+                    description: 'The limit''s value: megapixels, px, frames or MiB.'
     get:
       summary: List an event's photos with their proofing marks
       description: >
@@ -535,7 +1179,8 @@ paths:
                           description: >
                             Recorded size of the stored original. Null means UNKNOWN, not zero —
                             such a row is still sized from storage and still counts against the ZIP
-                            size cap, so do not sum these to predict it.
+                            size cap, so do not sum these to predict it. For an edited photo, the
+                            size of its edited JPEG; null until the saved revision is rendered.
                         media_type:
                           type: string
                           nullable: true
@@ -595,6 +1240,21 @@ paths:
                   share_url:
                     type: string
                     format: uri
+                  access_code:
+                    type: string
+                    nullable: true
+                    description: >-
+                      Event code a guest types on the entry page /code (stored form, e.g. K7M4QX).
+                      Only a lookup for share_url, not a credential. Null while event codes are
+                      switched off.
+                  access_code_display:
+                    type: string
+                    nullable: true
+                    description: The code as shown to guests, e.g. K7M-4QX.
+                  access_code_url:
+                    type: string
+                    nullable: true
+                    description: Entry page URL that opens the gallery with the code filled in.
         '404':
           description: Not found
   /events/{id}/photos/download:
@@ -724,15 +1384,11 @@ paths:
             Invalid filter or ids (code INVALID_PHOTO_IDS, TOO_MANY_PHOTO_IDS), or over 5000 photos
             / 20 GiB (code ZIP_TOO_LARGE)
         '401':
-          description: Missing
-          invalid: null
-          revoked or expired token: null
+          description: Missing, invalid, revoked or expired token
         '403':
-          description: Token lacks scope or permission
-          or the event belongs to another admin: null
+          description: Token lacks scope or permission, or the event belongs to another admin
         '404':
-          description: Event not found
-          or no photos match (code NO_PHOTOS): null
+          description: Event not found, or no photos match (code NO_PHOTOS)
         '409':
           description: Event is archived (code EVENT_ARCHIVED)
         '429':
@@ -810,12 +1466,9 @@ paths:
                 type: string
                 format: binary
         '401':
-          description: Missing
-          invalid: null
-          revoked or expired token: null
+          description: Missing, invalid, revoked or expired token
         '403':
-          description: Token lacks scope or permission
-          or the event belongs to another admin: null
+          description: Token lacks scope or permission, or the event belongs to another admin
         '404':
           description: >-
             Event or photo not found (a photo of another event is not found either), or the file is
@@ -885,12 +1538,127 @@ paths:
         '403':
           description: Token lacks scope or permission
         '404':
-          description: Event or photo not found
-          or no preview exists for it (including every video): null
+          description: Event or photo not found, or no preview exists for it (including every video)
         '409':
           description: The event is archived
         '422':
           description: Processing this photo failed
         '503':
           description: Still processing; retry after the given delay
+  /events/{id}/password:
+    get:
+      tags:
+        - Events
+      summary: Reveal a gallery's recoverable password
+      description: |
+        Needs the `gallery_passwords:read` scope (not implied by `admin`) and,
+        for the token's owner, the events.edit or events.support permission
+        and ownership of the event (an assignment is not enough). A password
+        exists only while the security setting "Keep gallery passwords
+        recoverable" is on and a copy was saved after it was switched on;
+        otherwise `available` is false and `reason` says why. Every reveal is
+        written to the activity log. Limited to 10 requests per 15 minutes
+        per token. The response is never cached.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The stored passwords, or why there are none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available:
+                    type: boolean
+                    description: True when at least one of the two passwords is returned.
+                  reason:
+                    type: string
+                    nullable: true
+                    enum:
+                      - recoverable_storage_disabled
+                      - no_saved_copy
+                  enabled:
+                    type: boolean
+                    description: Whether recoverable storage is switched on.
+                  password:
+                    type: string
+                    nullable: true
+                    description: The gallery password.
+                  client_password:
+                    type: string
+                    nullable: true
+                    description: The client access password.
+        '403':
+          description: Missing scope or permission, or not the event's owner
+        '404':
+          description: Not found
+        '429':
+          description: Rate limited
+  /events/{id}/reset-password:
+    post:
+      tags:
+        - Events
+      summary: Reset a gallery's password
+      description: |
+        Needs the `gallery_passwords:reset` scope (not implied by `admin`) and
+        the same permission and ownership as the password read. Same behaviour
+        as the admin reset: sets the given password, or generates one when
+        none is given, signs out guests who used the old one, and mails the
+        new one to the customer unless `send_email` is false. Recoverable
+        storage does not have to be on. Archived galleries are refused.
+        Every reset is written to the activity log. Limited to 10 requests per
+        15 minutes per token. The response is never cached.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                  description: >-
+                    The new password. Omitted or empty: a password is generated. Must meet the
+                    gallery password rules.
+                send_email:
+                  type: boolean
+                  default: true
+                  description: Mail the new password to the customer (or host) address.
+      responses:
+        '200':
+          description: Password reset
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  password:
+                    type: string
+                    description: The new gallery password.
+                  email_sent:
+                    type: boolean
+                    description: False when no mail was queued, for example because the event has no address.
+        '400':
+          description: Invalid body, a password that fails the rules, or an archived gallery
+        '403':
+          description: Missing scope or permission, or not the event's owner
+        '404':
+          description: Not found
+        '429':
+          description: Rate limited
 tags: []
