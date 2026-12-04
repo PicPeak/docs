@@ -84,7 +84,8 @@ curl -X POST "$BASE_URL/api/v1/events/$EVENT_ID/photos" \
   anything else returns `400`. On the beta channel from v3.164.0-beta.0, where
   galleries have [nested folders](/features/photo-categories), passing a
   folder's id places the photo in that folder (its `folder_id`) instead of
-  setting a filter category.
+  setting a filter category. [List upload categories](/api/events#list-upload-categories)
+  returns the ids it accepts.
 - The v1 upload never refuses a duplicate. On the beta channel it stores the
   file's content hash, so a later admin upload with duplicate detection on
   recognises it (see [Duplicate detection](#duplicate-detection)).
