@@ -1,9 +1,9 @@
 import { Callout } from 'nextra/components'
 
-# Anonymous Usage Reporting
+# Usage Reporting
 
-PicPeak can report, anonymously and only if you switch it on, which features this
-installation uses. It exists so development effort goes where the features are
+PicPeak can report, pseudonymously and only if you switch it on, which features
+this installation uses and how much. It exists so development effort goes where the features are
 actually used instead of where the loudest issue thread is.
 
 Available on **stable from v3.132.1**, and on beta before that.
@@ -27,30 +27,40 @@ remains reachable later from the dashboard banner and from **Settings → Usage*
 
 ## What is collected
 
-Two things, and nothing else:
+Every value is one number or one yes/no for the whole installation. Under the
+current schema, `usage.v7`, a report contains:
 
 | | |
 |---|---|
-| **Feature flags** | 87 booleans from a fixed catalog — is CRM on, is face recognition on, is SMTP configured, is OIDC configured, and so on. The catalog is shipped in the image (`backend/src/usage/features.v6.json` on beta, `features.v5.json` on stable) and is readable before you consent. |
-| **Two counts** | The number of gallery records and the number of non-video photo records on the installation. One total each, for the whole install. |
+| **Feature signals** | 119 entries from a fixed catalog: is CRM on, is face recognition on, is OIDC configured, is the website builder on, and so on. Where use is measured, each also says whether it was used since consent and whether it was used in the last 30 days. The catalog ships in the image (`backend/src/usage/features.v7.json`) and is readable before you consent. |
+| **Installation totals** | Stored galleries, photo records and videos; active customers; projects; galleries with downloads switched off or limited; website pages and menu entries. |
+| **30-day totals** | Single-file and ZIP downloads by guests and portal customers, customer-portal logins, customers who logged in, and projects created — counted at report time from logs PicPeak already keeps. |
+| **Fixed lists** | Which gallery layouts, website block types and project parts (brief, hours, quotes, contracts, invoices, documents, booking requests) are in use. Kinds only, no counts. |
 
 What is **not** collected: no gallery, event, customer, guest or photo names; no
-email addresses; no file contents; no URLs, IP addresses or hostnames; no
-per-gallery breakdown; no route or click log. The capability signals are derived
-from a fixed allowlist of keys, not from request logging.
+email addresses; no file or website contents; no URLs, IP addresses or
+hostnames; no per-gallery, per-customer or per-guest breakdown; no times of
+individual actions; no route or click log. Download and login figures are totals
+for the installation, never who downloaded or logged in. To answer "used in the
+last 30 days", PicPeak keeps only the day a feature was last used, locally; it
+never leaves the installation.
 
 The wire format is versioned and consent is versioned with it. A new schema
 version cannot widen what is sent under a consent you already gave — it asks
-again.
+again. Each version keeps the exact wording of every earlier question, so older
+answers stay comparable.
 
-The current schema is `usage.v6` on the beta channel (from v3.154.0-beta.0) and
-`usage.v5` on stable. `usage.v6` is `usage.v5` with one changed description: a
-webhook counts as used when any outbound webhook is delivered successfully (HTTP
-2xx), whether an event triggered it or an admin sent a test or replay. Under v5
-only an admin test or replay counted, and only when it was queued. Neither
-version sends destinations, event types, payloads, timestamps or counts. An
-installation that consented to v5 keeps reporting under v5 until an administrator
-accepts the v6 upgrade offered under **Settings → Usage**.
+| Channel | Schema | From |
+|---|---|---|
+| beta | `usage.v7` | v3.213.0-beta.0 |
+| stable | `usage.v6` | current stable |
+
+`usage.v6` sends the 87 feature signals and the two counts of galleries and
+non-video photos only; `usage.v7` adds the totals, the 30-day figures, the
+30-day use flag, the block types and project parts, and 32 new signals. An
+installation that consented to an earlier version keeps reporting under it until
+an administrator accepts the upgrade, which PicPeak offers once after the update
+and under **Settings → Usage**.
 
 ## Where it goes
 
@@ -69,17 +79,28 @@ any pending report payload and any collector credential are removed locally; the
 local audit receipts that remain are bounded and deliberately retain none of
 those. Re-opting in generates a new identity, unconnected to the old one.
 
-## The public portal
+## Who sees what
 
-Whatever is reported is published back: the portal at the configured collector
-shows the aggregate picture the reports produce. From v3.132.1 the admin UI opens
-it already signed in, with the credential never appearing in a served URL.
+- **Other participants** see aggregates in the portal at the configured
+  collector, and only where at least five installations answered; smaller groups
+  are shown as "fewer than five". They cannot download individual records. The
+  portal is not public: it opens with the installation's own lookup credential,
+  and from v3.132.1 the admin UI opens it already signed in, with the credential
+  never appearing in a served URL.
+- **The collector maintainer** sees each installation's pseudonymous reports with
+  their exact values, to run the service and prioritize PicPeak.
+- **You** can read every report your installation sent, exactly as received.
+
+Reports are pseudonymous, not anonymous: exact totals together with a version
+can be distinctive, which is why only the maintainer sees them per installation.
 
 ## Operator checklist
 
 - It is opt-in. Doing nothing is a valid, permanent answer.
-- If you administer galleries in the EU, note that this collects nothing about
-  data subjects — only feature toggles and two counts — so it is separate from the
-  consent questions that [face recognition](/features/face-recognition) raises.
+- If you administer galleries in the EU, note that this collects nothing that
+  identifies a person — only feature signals and installation-wide totals,
+  including how many guest downloads and portal logins happened in 30 days, never
+  by whom — so it is separate from the consent questions that
+  [face recognition](/features/face-recognition) raises.
 - Self-hosting the collector (`USAGE_COLLECTOR_URL`) keeps the reports inside your
   own infrastructure.

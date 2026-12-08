@@ -27,7 +27,7 @@ export default {
   crm: 'CRM',
   'storage-backends': 'Storage Backends (S3)',
   webhooks: 'Webhooks',
-  'usage-reporting': 'Anonymous Usage Reporting',
+  'usage-reporting': 'Usage Reporting',
   crm: 'CRM (Beta)',
   accounting: 'Accounting (Beta)',
 }

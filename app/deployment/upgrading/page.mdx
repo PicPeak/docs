@@ -62,10 +62,12 @@ permission grants are projected forward so no account loses capability, and the
 optional `picpeak-ml` sidecar is not started unless you ask for it
 (`docker compose --profile faces up -d`).
 
-One thing you will be asked: [anonymous usage
+One thing you will be asked: [usage
 reporting](/features/usage-reporting) is off by default, but an existing install
 gets a single opt-in prompt on the first admin login after the update. Declining
-is a permanent answer.
+is a permanent answer. An install that already reports is asked once more when a
+release brings a new report version, such as `usage.v7`; saying no keeps the
+version it already agreed to.
 
 <Callout type="info">
 **Why the version jumped from 3.46.13 to 3.132.1.** Stable and beta count
